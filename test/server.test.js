@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createApp } from '../server.js';
 
-async function start({ dataDir, closers }, password) {
-  const server = createApp({ dataDir, password });
+async function start({ dataDir, closers }, password, storage) {
+  const server = createApp({ dataDir, password, ...storage });
   await new Promise((ready, fail) => {
     server.once('error', fail);
     server.listen(0, '127.0.0.1', ready);
@@ -120,4 +120,85 @@ test('invalid data is rejected and the optional password protects every entry po
   const response = await fetch(`${baseUrl}/api/entries`, { headers: { authorization } });
   assert.deepEqual(await response.json(), { entries: [] });
   assert.equal((await save(baseUrl, entry, authorization)).status, 201);
+});
+
+test('the Supabase backend saves, retries, lists, and exports shared check-ins', async t => {
+  const setup = await fixture(t);
+  const password = 'app-test-password';
+  const secret = 'sb_secret_mock_for_tests';
+  const authorization = `Basic ${Buffer.from(`team:${password}`).toString('base64')}`;
+  const supabaseUrl = 'https://test-project.supabase.co';
+  const timestamp = '2026-12-09T20:05:00.012345+00:00';
+  const rows = new Map();
+
+  const storage = {
+    supabaseUrl,
+    supabaseSecretKey: secret,
+    async fetchImpl(url, options) {
+      assert.equal(url.origin, supabaseUrl);
+      assert.equal(url.pathname, '/rest/v1/weekly_check_ins');
+      assert.equal(options.headers.apikey, secret);
+      assert.equal(options.headers.Authorization, undefined);
+      assert.equal(options.redirect, 'error');
+      const params = url.searchParams;
+      if (options.method === 'POST') {
+        assert.equal(params.get('on_conflict'), 'id');
+        assert.equal(options.headers.Prefer, 'resolution=ignore-duplicates,return=representation');
+        const incoming = JSON.parse(options.body);
+        assert.equal(incoming.week, '2026-12-07');
+        assert.equal(incoming.submitted_at, undefined);
+        if (rows.has(incoming.id)) return Response.json([], { status: 201 });
+        // JSONB can return object keys in a different order from the submitted JSON.
+        const tools = incoming.tools.map(({ link, name, description, rating }) => ({ link, name, description, rating }));
+        const stored = { ...incoming, tools, submitted_at: timestamp };
+        rows.set(incoming.id, stored);
+        return Response.json([stored], { status: 201 });
+      }
+
+      const id = params.get('id')?.slice(3);
+      if (id) return Response.json(rows.has(id) ? [rows.get(id)] : []);
+      assert.equal(params.get('order'), 'submitted_at.desc,id.desc');
+      assert.equal(params.get('limit'), '100');
+      const ordered = [...rows.keys()].sort().reverse();
+      const cursor = params.get('or');
+      const nextId = cursor ? ordered.find(id => cursor.endsWith(`id.lt.${id}))`)) : undefined;
+      if (cursor) assert.equal(cursor, `(submitted_at.lt.${timestamp},and(submitted_at.eq.${timestamp},id.lt.${nextId}))`);
+      // Exercise paging even when the API's row limit is lower than the requested page size.
+      const next = ordered.find(id => !nextId || id < nextId);
+      return Response.json(next ? [rows.get(next)] : []);
+    },
+  };
+
+  const first = await start(setup, password, storage);
+  assert.equal((await save(first.baseUrl, entry)).status, 401);
+  const created = await save(first.baseUrl, entry, authorization);
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).entry.submittedAt, '2026-12-09T20:05:00.012Z');
+  assert.equal((await save(first.baseUrl, entry, authorization)).status, 200);
+  assert.equal((await save(first.baseUrl, { ...entry, goals: 'Changed goals' }, authorization)).status, 409);
+  const secondEntry = { ...entry, id: randomUUID(), name: 'Morgan Chen', tools: [] };
+  assert.equal((await save(first.baseUrl, secondEntry, authorization)).status, 201);
+  assert.equal(rows.size, 2);
+  await first.close();
+
+  const second = await start(setup, password, storage);
+  const headers = { authorization };
+  const response = await fetch(`${second.baseUrl}/api/entries`, { headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).entries.map(row => row.id), [entry.id, secondEntry.id].sort().reverse());
+  const csv = await (await fetch(`${second.baseUrl}/api/export.csv`, { headers })).text();
+  assert.equal(csv.split(entry.id).length - 1, 2);
+  assert.equal(csv.split(secondEntry.id).length - 1, 1);
+
+  for (const path of ['/', '/app.js']) {
+    const source = await (await fetch(second.baseUrl + path, { headers })).text();
+    assert.ok(!source.includes(secret));
+  }
+});
+
+test('misconfigured Supabase deployments fail at startup', () => {
+  const supabaseUrl = 'https://test-project.supabase.co';
+  assert.throws(() => createApp({ supabaseUrl }), /both SUPABASE_URL and SUPABASE_SECRET_KEY/);
+  assert.throws(() => createApp({ supabaseUrl, supabaseSecretKey: 'sb_secret_mock' }), /APP_PASSWORD/);
+  assert.throws(() => createApp({ supabaseUrl, supabaseSecretKey: 'sb_publishable_mock', password: 'test' }), /secret API key/);
 });

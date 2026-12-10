@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { openSupabaseStore } from './supabase-store.js';
 
 const maxBodyBytes = 128 * 1024;
 const staticFiles = new Map(Object.entries({
@@ -68,7 +70,7 @@ function validatedEntry(body) {
     throw new RequestError(400, 'The check-in has an invalid submission ID.');
   }
   return {
-    id: body.id,
+    id: body.id.toLowerCase(),
     name: validatedText(body.name, 'Your name', 100),
     department: validatedText(body.department, 'Team or department', 100),
     week: startOfWeek(body.week),
@@ -104,7 +106,7 @@ async function readJson(request) {
   }
 }
 
-function openStore(dataDir) {
+function openSqliteStore(dataDir) {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(resolve(dataDir, 'check-ins.db'));
   db.exec(`
@@ -136,14 +138,8 @@ function openStore(dataDir) {
   return {
     save(entry) {
       const { id, name, department, week, accomplishments, goals, blockers, tools } = entry;
-      const serializedTools = JSON.stringify(tools);
-      const { changes } = insert.run(id, name, department, week, accomplishments, goals, blockers, serializedTools, new Date().toISOString());
-      const saved = get.get(id);
-      const savedFields = { ...entry, tools: serializedTools };
-      if (!changes && Object.entries(savedFields).some(([key, value]) => saved[key] !== value)) {
-        throw new RequestError(409, 'This check-in was already submitted. Refresh before starting another.');
-      }
-      return { entry: deserialize(saved), created: changes === 1 };
+      const { changes } = insert.run(id, name, department, week, accomplishments, goals, blockers, JSON.stringify(tools), new Date().toISOString());
+      return { entry: deserialize(get.get(id)), created: changes === 1 };
     },
     list: () => list.all().map(deserialize),
     close: () => db.close(),
@@ -184,8 +180,16 @@ function hash(value) {
   return createHash('sha256').update(value).digest();
 }
 
-export function createApp({ dataDir, password = '' }) {
-  const store = openStore(dataDir);
+export function createApp({ dataDir, password = '', supabaseUrl = '', supabaseSecretKey = '', fetchImpl }) {
+  const url = supabaseUrl.trim();
+  const secretKey = supabaseSecretKey.trim();
+  if (Boolean(url) !== Boolean(secretKey)) {
+    throw new Error('Set both SUPABASE_URL and SUPABASE_SECRET_KEY to use Supabase storage.');
+  }
+  if (url && !password.trim()) {
+    throw new Error('Set APP_PASSWORD to protect the shared dashboard when using Supabase storage.');
+  }
+  const store = url ? openSupabaseStore({ url, secretKey, fetchImpl }) : openSqliteStore(dataDir);
   const expected = password ? hash(`Basic ${Buffer.from(`team:${password}`).toString('base64')}`) : null;
 
   const server = createServer(async (request, response) => {
@@ -201,16 +205,21 @@ export function createApp({ dataDir, password = '' }) {
 
       const { pathname } = new URL(request.url, 'http://localhost');
       if (pathname === '/api/entries') {
-        if (request.method === 'GET') return json(response, 200, { entries: store.list() });
+        if (request.method === 'GET') return json(response, 200, { entries: await store.list() });
         if (request.method === 'POST') {
-          const { entry, created } = store.save(validatedEntry(await readJson(request)));
+          const submission = validatedEntry(await readJson(request));
+          const { entry, created } = await store.save(submission);
+          const { submittedAt, ...savedSubmission } = entry;
+          if (!created && !isDeepStrictEqual(savedSubmission, submission)) {
+            throw new RequestError(409, 'This check-in was already submitted. Refresh before starting another.');
+          }
           return json(response, created ? 201 : 200, { entry });
         }
         response.setHeader('Allow', 'GET, POST');
         throw new RequestError(405, 'This action is unavailable.');
       }
       if (pathname === '/api/export.csv' && request.method === 'GET') {
-        return send(response, 200, 'text/csv', entriesCsv(store.list()), {
+        return send(response, 200, 'text/csv', entriesCsv(await store.list()), {
           'Content-Disposition': 'attachment; filename="weekly-check-ins.csv"',
         });
       }
@@ -227,7 +236,7 @@ export function createApp({ dataDir, password = '' }) {
       json(response, 500, { error: 'The server could not complete this request. Please try again.' });
     }
   });
-  server.once('close', store.close);
+  if (store.close) server.once('close', store.close);
   return server;
 }
 
@@ -235,7 +244,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
   const dataDir = process.env.DATA_DIR || fileURLToPath(new URL('./data', import.meta.url));
-  const server = createApp({ dataDir, password: process.env.APP_PASSWORD });
+  const server = createApp({
+    dataDir,
+    password: process.env.APP_PASSWORD,
+    supabaseUrl: process.env.SUPABASE_URL,
+    supabaseSecretKey: process.env.SUPABASE_SECRET_KEY,
+  });
   server.listen(port, host, () => console.log(`Weekly Check-ins is listening at http://${host}:${server.address().port}`));
   process.once('SIGINT', () => server.close());
   process.once('SIGTERM', () => server.close());
