@@ -10,6 +10,9 @@
 </head>
 <body>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></symbol>
     <symbol id="i-brand" viewBox="0 0 24 24"><path d="M4 15h4l3-7 3 11 3-6h3"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.25"/><rect x="14" y="3" width="7" height="7" rx="1.25"/><rect x="3" y="14" width="7" height="7" rx="1.25"/><rect x="14" y="14" width="7" height="7" rx="1.25"/></symbol>
     <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -39,6 +42,7 @@
     <header class="topbar">
       <span id="current-page">Dashboard</span>
       <span class="week-label"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg><span id="current-week"></span></span>
+      <button id="theme" class="button button-secondary icon-button" type="button" aria-label="Dark mode" aria-pressed="false"></button>
     </header>
 
     <main id="main" tabindex="-1">
@@ -59,6 +63,39 @@
           <div class="metric"><span class="metric-icon mint"><svg class="icon" aria-hidden="true"><use href="#i-team"></use></svg></span><div><dt>Teams reporting</dt><dd id="metric-teams">—</dd></div></div>
           <div class="metric"><span class="metric-icon lilac"><svg class="icon" aria-hidden="true"><use href="#i-spark"></use></svg></span><div><dt>Tool evaluations</dt><dd id="metric-tools">—</dd></div></div>
         </dl>
+
+        <div class="discover" id="discover" hidden>
+          <section class="panel radar" aria-labelledby="radar-title">
+            <div class="radar-heading">
+              <h2 id="radar-title">Technology radar</h2>
+              <span>All weeks</span>
+            </div>
+            <p>Higher ratings sit closer to the center. Select a tool to read its reviews.</p>
+            <div class="radar-body">
+              <div class="scope" id="scope" role="group" aria-label="Tools by average rating"></div>
+              <div class="legend">
+                <div id="tools"></div>
+                <div class="paging" id="paging" hidden>
+                  <button type="button" id="previous" aria-label="Previous tools">←</button>
+                  <span id="range" role="status"></span>
+                  <button type="button" id="next" aria-label="Next tools">→</button>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section class="panel spotlight" aria-labelledby="spot-title">
+            <svg class="trophy" viewBox="0 0 100 82" aria-hidden="true">
+              <path d="M32 19H17q0 24 23 24m28-24h15q0 24-23 24" stroke="#ffca65" stroke-width="5" fill="none"/>
+              <path fill="#e89632" d="M46 46h8v16l10 5H36l10-5z"/>
+              <path fill="#ffd674" d="M28 11h44q0 42-22 42T28 11"/>
+              <path fill="#f6b448" d="M50 11h22q0 42-22 42Z"/>
+              <path fill="#fff6ce" d="m50 18 3 7 8 1-6 5 2 8-7-4-7 4 2-8-6-5 8-1zM12 42l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM84 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>
+              <rect x="32" y="65" width="36" height="8" rx="3" fill="#ffda89"/>
+            </svg>
+            <h2 id="spot-title">Technology of the Week</h2>
+            <div id="winner"></div>
+          </section>
+        </div>
 
         <section class="panel submission-panel" aria-labelledby="submissions-title">
           <div class="panel-heading">
@@ -106,6 +143,13 @@
       </section>
     </main>
   </div>
+
+  <dialog id="reviews" aria-labelledby="review-title">
+    <form method="dialog"><button class="button button-secondary" autofocus>Close</button></form>
+    <h2 id="review-title"></h2>
+    <p id="review-summary"></p>
+    <div id="review-list"></div>
+  </dialog>
 
   <template id="tool-template">
     <fieldset class="tool-fields">
